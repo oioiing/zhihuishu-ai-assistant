@@ -297,6 +297,7 @@
             { id: 'screenshot', icon: '📸', text: '截图批改', color: '#FF6B6B' },
             { id: 'autoDetect', icon: '🎯', text: '智能识别作业', color: '#FF9800' },
             { id: 'chat', icon: '💬', text: 'AI对话', color: '#66BB6A' },
+            { id: 'domGrading', icon: '📝', text: 'DOM 阅卷', color: '#AB47BC' },
             { id: 'analyze', icon: '📊', text: '页面分析', color: '#4FC3F7' },
             { id: 'knowledge', icon: '🔍', text: '知识图谱', color: '#AB47BC' },
             { id: 'summarize', icon: '📄', text: '页面摘要', color: '#8B5A2B' }
@@ -546,6 +547,12 @@
                 animateRingStart(color);
                 showFloatingPanel('知识图谱构建', color, '🔍 正在提取核心概念...');
                 handleKnowledgeGraph();
+                break;
+
+            case 'domGrading':
+                animateRingStart(color);
+                showFloatingPanel('DOM 自动阅卷', color, '📝 正在提取页面内容...');
+                handleDOMGrading();
                 break;
                 
             case 'summarize':
@@ -1048,6 +1055,162 @@
             a.click();
             URL.revokeObjectURL(url);
         };
+    }
+
+    // ==========================================
+    // 11. DOM 阅卷功能实现
+    // ==========================================
+    function handleDOMGrading() {
+        console.log('📝 开始 DOM 阅卷...');
+
+        try {
+            // 1. 提取作业内容
+            const standardAnswer = extractHomeworkText('.reference-answer, .standard-answer, .ans-box, [class*="answer-content"]');
+            const studentAnswer = extractHomeworkText('.break-all.break-words, .answer-box, .markdown-latex-container, .evaluation-content, [class*="student-work"]');
+
+            if (!studentAnswer) {
+                updatePanelBody('<div style="color:red; padding:20px;">❌ 未能提取到学生答案，请确保已打开作业批改界面。</div>');
+                animateRingStop();
+                return;
+            }
+
+            console.log('✅ 内容提取成功:', {
+                standardLength: standardAnswer.length,
+                studentLength: studentAnswer.length
+            });
+
+            updatePanelBody('<div style="text-align:center; padding:20px;">🤖 AI 正在阅卷分析中...</div>');
+
+            // 2. 调用后台 AI 分析
+            chrome.runtime.sendMessage({
+                action: 'analyzeHomeworkText',
+                homeworkData: {
+                    question: '', // 如果能提取到题目也可以加上
+                    answer: studentAnswer,
+                    standardAnswer: standardAnswer
+                }
+            }, (response) => {
+                console.log('📊 DOM 阅卷响应:', response);
+
+                if (response && response.success) {
+                    displayDOMGradingResult(response.data);
+                } else {
+                    updatePanelBody(`<div style="color:red; padding:20px;">❌ 阅卷失败: ${response ? response.error : '未知错误'}</div>`);
+                }
+                animateRingStop();
+            });
+
+        } catch (error) {
+            console.error('❌ DOM 阅卷失败:', error);
+            updatePanelBody(`<div style="color:red; padding:20px;">❌ DOM 阅卷异常: ${error.message}</div>`);
+            animateRingStop();
+        }
+    }
+
+    function extractHomeworkText(selector) {
+        const elements = document.querySelectorAll(selector);
+        let text = '';
+
+        elements.forEach(el => {
+            // 忽略隐藏元素
+            if (el.offsetParent === null) return;
+
+            // 克隆元素以清理
+            const clone = el.cloneNode(true);
+
+            // 移除不需要的内容
+            const noise = clone.querySelectorAll('button, script, style, input, .ignore');
+            noise.forEach(n => n.remove());
+
+            text += clone.innerText + '\n';
+        });
+
+        return text.trim();
+    }
+
+    function displayDOMGradingResult(result) {
+        const score = typeof result === 'object' ? result.totalScore : (result.match(/总分：(\d+)/)?.[1] || 0);
+        const feedback = typeof result === 'object' ? result.totalFeedback : result;
+
+        const container = document.createElement('div');
+        container.style.padding = '10px';
+
+        // 评分显示
+        const scoreBox = document.createElement('div');
+        scoreBox.style.cssText = 'background:#f0fdf4; border:1px solid #bbf7d0; border-radius:8px; padding:12px; margin-bottom:16px; text-align:center;';
+        scoreBox.innerHTML = `<div style="font-size:12px; color:#166534;">建议得分</div><div style="font-size:24px; font-weight:700; color:#15803d;">${score}</div>`;
+        container.appendChild(scoreBox);
+
+        // 评语显示
+        const feedbackBox = document.createElement('div');
+        feedbackBox.style.cssText = 'background:#fff; border:1px solid #e5e7eb; border-radius:8px; overflow:hidden;';
+        feedbackBox.innerHTML = `<div style="background:#AB47BC; color:white; padding:8px 12px; font-size:14px; font-weight:600;">🤖 AI 阅卷评语</div>`;
+
+        const feedbackContent = document.createElement('div');
+        feedbackContent.style.cssText = 'padding:12px; font-size:14px; line-height:1.6; white-space:pre-wrap; max-height:300px; overflow-y:auto;';
+        feedbackContent.textContent = feedback;
+        feedbackBox.appendChild(feedbackContent);
+        container.appendChild(feedbackBox);
+
+        // 操作按钮
+        const btnGroup = document.createElement('div');
+        btnGroup.style.cssText = 'margin-top:16px; display:flex; gap:10px; justify-content:center;';
+
+        const autoFillBtn = document.createElement('button');
+        autoFillBtn.textContent = '🚀 自动填充到页面';
+        autoFillBtn.style.cssText = 'background:#AB47BC; color:white; border:none; padding:10px 20px; border-radius:8px; cursor:pointer; font-weight:600; font-size:14px;';
+        autoFillBtn.onclick = (e) => {
+            e.stopPropagation();
+            autoFillDOMGrading(score, feedback);
+            autoFillBtn.textContent = '✅ 填充完成';
+            autoFillBtn.disabled = true;
+            autoFillBtn.style.opacity = '0.7';
+        };
+
+        btnGroup.appendChild(autoFillBtn);
+        container.appendChild(btnGroup);
+
+        updatePanelBody('');
+        document.getElementById('zh-panel-body').appendChild(container);
+    }
+
+    function autoFillDOMGrading(score, feedback) {
+        console.log('🚀 开始自动填充成绩和评语...', { score, feedback });
+
+        // 1. 填充得分
+        const scoreInputs = document.querySelectorAll('input[placeholder*="成绩"], input.el-input__inner[type="number"], .score-input input, input[aria-label*="成绩"]');
+        let filledScore = false;
+
+        for (const input of scoreInputs) {
+            if (input.offsetParent !== null) {
+                input.value = score;
+                input.dispatchEvent(new Event('input', { bubbles: true }));
+                input.dispatchEvent(new Event('change', { bubbles: true }));
+                filledScore = true;
+                console.log('✅ 已填充得分:', score);
+                break;
+            }
+        }
+
+        // 2. 填充评语
+        const commentAreas = document.querySelectorAll('textarea.el-textarea__inner, textarea[placeholder*="评语"], .comment-box textarea, textarea[aria-label*="评语"]');
+        let filledComment = false;
+
+        for (const textarea of commentAreas) {
+            if (textarea.offsetParent !== null) {
+                textarea.value = feedback;
+                textarea.dispatchEvent(new Event('input', { bubbles: true }));
+                textarea.dispatchEvent(new Event('change', { bubbles: true }));
+                filledComment = true;
+                console.log('✅ 已填充评语');
+                break;
+            }
+        }
+
+        if (!filledScore && !filledComment) {
+            console.warn('⚠️ 未能找到可见的输入框进行填充');
+            alert('未能自动填充，请确保页面上有可见的评分和评语输入框。');
+        }
     }
 
     // ==========================================
