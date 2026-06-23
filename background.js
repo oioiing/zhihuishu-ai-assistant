@@ -1,3 +1,15 @@
+async function getApiKeyOrThrow() {
+    return new Promise((resolve, reject) => {
+        chrome.storage.local.get(['zhai_api_key'], (result) => {
+            const apiKey = result?.zhai_api_key;
+            if (apiKey && apiKey !== 'YOUR_API_KEY_HERE') {
+                resolve(apiKey);
+            } else {
+                reject(new Error('未配置 API Key，请先在插件设置页填写并保存'));
+            }
+        });
+    });
+}
 // 智慧树 AI 助教 - 背景脚本（修复版）
 
 // 插件安装时的初始化
@@ -59,6 +71,16 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
             
         case 'analyzeImage':
             analyzeImageWithAI(request.imageData)
+                .then(response => {
+                    sendResponse({ success: true, data: response });
+                })
+                .catch(error => {
+                    sendResponse({ success: false, error: error.message });
+                });
+            return true;
+
+        case 'analyzeHomeworkText':
+            analyzeHomeworkTextWithAI(request.studentAnswer, request.standardAnswer, request.requirement)
                 .then(response => {
                     sendResponse({ success: true, data: response });
                 })
@@ -479,9 +501,81 @@ async function tryAlternativeOCR(imageData, language = 'chs') {
     }
 }
 
+// 直接分析DOM提取的文字内容进行阅卷
+async function analyzeHomeworkTextWithAI(studentAnswer, standardAnswer, requirement) {
+    const API_KEY = await getApiKeyOrThrow();
+    const API_URL = "https://api.deepseek.com/chat/completions";
+
+    try {
+        console.log('开始直接文本阅卷分析，长度:', studentAnswer.length);
+
+        const prompt = `
+你是一位专业的教师。请根据以下信息批改学生作业。
+
+【作业要求/题目】
+${requirement || '未提供'}
+
+【标准答案】
+${standardAnswer || '未提供'}
+
+【学生作答内容】
+${studentAnswer}
+
+请严格按以下 JSON 格式返回批改结果（不要包含 Markdown 代码块标记）：
+{
+  "score": 85,
+  "feedback": "总体评价和详细反馈内容...",
+  "details": [
+    { "point": "得分点或错误点说明", "comment": "具体点评" }
+  ]
+}
+`;
+
+        const requestBody = {
+            model: "deepseek-chat",
+            messages: [
+                {
+                    role: "system",
+                    content: "你是一个专业的作业批改助手，善于从学生的文本回答中提取得分点并给出客观评分。请直接输出 JSON 格式的回复。"
+                },
+                {
+                    role: "user",
+                    content: prompt
+                }
+            ],
+            temperature: 0.3,
+            response_format: { type: "json_object" }
+        };
+
+        const response = await fetch(API_URL, {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                'Authorization': `Bearer ${API_KEY}`
+            },
+            body: JSON.stringify(requestBody)
+        });
+
+        if (!response.ok) {
+            throw new Error(`API请求失败: ${response.status}`);
+        }
+
+        const data = await response.json();
+        const content = data.choices[0].message.content;
+
+        // 解析 JSON
+        const jsonStr = content.replace(/```json/g, '').replace(/```/g, '').trim();
+        return JSON.parse(jsonStr);
+
+    } catch (error) {
+        console.error('文本阅卷失败:', error);
+        throw error;
+    }
+}
+
 // 分析文字内容（使用自定义批改规则）
 async function analyzeTextContent(text) {
-    const API_KEY = "sk-6f2c1a0e4f6c4274a3abd1754777655b";  // 用户的真实API密钥
+    const API_KEY = await getApiKeyOrThrow();  // 用户的真实API密钥
     const API_URL = "https://api.deepseek.com/chat/completions";
     
     try {
@@ -634,7 +728,7 @@ ${text}
 // 调用DeepSeek API的函数（修复编码问题）
 async function callDeepSeekAPI(message) {
     // DeepSeek API Key - 用户的真实API密钥
-    const API_KEY = "sk-6f2c1a0e4f6c4274a3abd1754777655b";  // 用户的真实API密钥
+    const API_KEY = await getApiKeyOrThrow();  // 用户的真实API密钥
     const API_URL = "https://api.deepseek.com/chat/completions";  // 官方API端点
     
     // 检查API Key
@@ -1366,7 +1460,7 @@ function createFallbackKnowledgeGraph() {
 // ==========================================
 async function generatePageSummary(pageData) {
     // 你的 DeepSeek API Key
-    const API_KEY = "sk-6f2c1a0e4f6c4274a3abd1754777655b"; 
+    const API_KEY = await getApiKeyOrThrow();
     const API_URL = "https://api.deepseek.com/chat/completions";
     
     try {
@@ -1436,7 +1530,7 @@ ${content}
 // ==========================================
 async function analyzeContentWithDeepSeek(rawContent) {
     // 🔴 记得替换你的 API Key
-    const API_KEY = "sk-6f2c1a0e4f6c4274a3abd1754777655b"; 
+    const API_KEY = await getApiKeyOrThrow();
     const API_URL = "https://api.deepseek.com/chat/completions";
 
     const prompt = `
